@@ -114,6 +114,24 @@ def _unanswered(by: str) -> dict:
     return {"verdict": "timeout", "by": by, "arguments": {}}
 
 
+def _readline_with_timeout(stream, remaining):
+    """One line from `stream`, or None if nothing arrives in `remaining` s.
+
+    select() on a console works on macOS and Linux but not on Windows, where
+    it only accepts sockets (WinError 10038), so Windows reads in a thread.
+    """
+    if os.name != "nt":
+        ready, _, _ = select.select([stream], [], [], remaining)
+        return stream.readline() if ready else None
+    import threading
+    box = []
+    reader = threading.Thread(target=lambda: box.append(stream.readline()),
+                              daemon=True)
+    reader.start()
+    reader.join(remaining)
+    return box[0] if box else None
+
+
 def _ask_human(payload: dict, timeout: float, stream) -> dict:
     """Show the exact arguments and the evidence, then wait for an answer."""
     deadline = time.monotonic() + timeout
@@ -135,11 +153,8 @@ def _ask_human(payload: dict, timeout: float, stream) -> dict:
         if remaining <= 0:
             return None
         print(prompt, end="", flush=True)
-        ready, _, _ = select.select([stream], [], [], remaining)
-        if not ready:
-            return None
-        line = stream.readline()
-        return None if line == "" else line.strip()
+        line = _readline_with_timeout(stream, remaining)
+        return None if not line else line.strip()
 
     answer = ask(f"\n  approve / edit / reject  ({timeout:.0f} s)? ")
     if answer is None:
