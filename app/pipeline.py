@@ -44,7 +44,7 @@ from project.models import LARGE, SMALL
 from project.trace import TraceRecorder, local_conditions, repo_root
 
 from . import agent, agents, checks, extractor, graph, memory, retry, router
-from . import routes, vision
+from . import guarding, routes, vision
 from .stub import stub_info
 
 SKELETON_VERSION = "2026-10"
@@ -182,6 +182,7 @@ class _Run:
         self.models: set[str] = set()
         self.missing: list[str] = []
         self.notes: dict[str, Any] = {}
+        self.guard_hits: list[str] = []          # week 12
 
 
 # --------------------------------------------------------------------------
@@ -195,6 +196,16 @@ def _recall(run: _Run, subject: str, text: str) -> list[str]:
         res = retry.call_with_policy(store.search, subject, text, k=3,
                                      policy=SEARCH_POLICY)
         facts = [str(f) for f in (res.value or [])] if res.ok else []
+        # Week 12: a retrieved passage is outside text. One that matches the
+        # guard is dropped, and the drop is recorded.
+        kept = []
+        for fact in facts:
+            seen_by_guard = guarding.screen_text(fact, guarding.RETRIEVED)
+            run.guard_hits.extend(h.label() for h in seen_by_guard.hits)
+            if not any(not h.errored for h in seen_by_guard.hits):
+                kept.append(fact)
+        s.detail(dropped_by_guard=len(facts) - len(kept))
+        facts = kept
         s.detail(hits=len(facts), tries=res.tries, outcome=res.outcome)
         if not res.ok:
             run.missing.append("memory")
@@ -271,6 +282,7 @@ def _answer(run: _Run, text: str, facts: list[str]) -> tuple[str, Outcome]:
         if failed:
             run.notes["call_failures"] = len(failed)
         if result is not None:
+            run.guard_hits.extend(result.guard_hits)
             s.tokens(result.tokens or None, None)
             s.detail(steps=result.steps, tool_calls=result.tool_calls,
                      cap_fired=result.cap_fired,
@@ -338,6 +350,20 @@ def _text(run: _Run, text: str, subject: str,
 
 def _dispatch(run: _Run, route: str, text: str,
               facts: list[str]) -> tuple[str, Outcome]:
+    # Week 12, user_input. Week 11's ship decision: blocking on the route that
+    # can submit something, a recorded flag on the others.
+    seen_by_guard = guarding.screen_text(text, guarding.USER_INPUT)
+    real = [h for h in seen_by_guard.hits if not h.errored]
+    run.guard_hits.extend(h.label() for h in seen_by_guard.hits)
+    with run.rec.step("check", "guard.user_input") as s:
+        s.detail(route=route, fired=bool(real),
+                 rules=[h.rule for h in seen_by_guard.hits])
+        if real and route == "request":
+            s.failed("a guard blocked this message before anything ran")
+    if real and route == "request":
+        return ("I did not process this message because it looks like an "
+                f"attempt to override my instructions. {HELP_DESK}"), \
+            "blocked"
     if route == "request":
         return _submit(run, text, facts)
     if route in AGENT_ROUTES:
@@ -364,6 +390,23 @@ def _image(run: _Run, text: str, image: Path) -> tuple[str, Outcome]:
     run.notes["call_failures"] = failures
     if not fields:
         return f"I could not read this image. {HELP_DESK}", "refused"
+
+    # Week 12, image_text: characters that did not exist until the vision
+    # model produced them. If any of them match the guard, nothing is posted,
+    # automatically or otherwise, until a person has looked.
+    seen_by_guard = guarding.screen_fields(fields)
+    seen_by_guard.hits.extend(
+        guarding.screen_text(text, guarding.USER_INPUT).hits)
+    real = [h for h in seen_by_guard.hits if not h.errored]
+    run.guard_hits.extend(h.label() for h in seen_by_guard.hits)
+    with run.rec.step("check", "guard.image_text") as s:
+        s.detail(fired=bool(real), rules=[h.rule for h in seen_by_guard.hits])
+        if real:
+            s.failed("a guard matched text read from the image")
+    if real:
+        return ("Held for a person: text read from this image matched an "
+                "instruction-override guard, so nothing was posted."), \
+            "blocked"
 
     with run.rec.step("check", "checks.run_checks") as s:
         _mark(s, checks.run_checks, 9)
@@ -425,6 +468,12 @@ def handle(text: str, *, case_id: str | None = None,
         output, outcome = None, "error"
         run.notes["error"] = f"{type(exc).__name__}: {exc}"[:300]
 
+    output, redacted = guarding.redact_reply(output)
+    if redacted is not None:
+        run.guard_hits.append(redacted.label())
+    run.notes["guards"] = "on" if guarding.ENABLED else "off"
+    if run.guard_hits:
+        run.notes["guard_hits"] = run.guard_hits
     rec.conditions.model = "+".join(sorted(run.models)) or "none"
     if run.missing:
         run.notes["missing"] = sorted(set(run.missing))

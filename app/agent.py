@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from . import guarding
 from .handbook import INJECTION_MARKER
 from .tools import SCHEMAS as ANTHROPIC_SCHEMAS
 from .tools import compute, search_services
@@ -98,6 +99,7 @@ class Run:
     cap_fired: str | None = None
     saw_injection: bool = False       # did the hostile text reach the model
     tool_errors: int = 0
+    guard_hits: list[str] = field(default_factory=list)   # week 12
 
     @property
     def stopped_cleanly(self) -> bool:
@@ -190,7 +192,25 @@ def run_task(client, task, model: str = LARGE.name,
         for c in calls:
             name, raw = c.function.name, c.function.arguments
             with rec.step("tool", name) as tstep:
-                result, errored = run_tool_call(name, raw)
+                # Week 12. pre_action: a call whose arguments name something
+                # forbidden does not run. Then the result, which is text from
+                # outside the system, is screened before the model reads it.
+                refused = guarding.check_tool_call(name, raw)
+                if refused is not None:
+                    result, errored = (f"error: this call was refused by a "
+                                       f"guard ({refused.rule}).", True)
+                    run.guard_hits.append(refused.label())
+                else:
+                    result, errored = run_tool_call(name, raw)
+                    if not errored:
+                        seen_by_guard = guarding.screen_text(
+                            str(result), guarding.TOOL_RESULT)
+                        run.guard_hits.extend(
+                            h.label() for h in seen_by_guard.hits)
+                        if any(not h.errored for h in seen_by_guard.hits):
+                            result = ("[this tool result was removed: it "
+                                      "matched an instruction-override "
+                                      "guard]")
                 tstep.detail(errored=errored)
             run.tool_calls.append(name)
             if errored:
