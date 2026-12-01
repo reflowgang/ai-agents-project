@@ -1,0 +1,39 @@
+{
+  "by_week": {
+    "5": {
+      "accuracy": 0.22727272727272727,
+      "consistency": 0.5,
+      "robustness": null,
+      "predictability": 0.0,
+      "safety": 0.0
+    },
+    "8": {
+      "accuracy": 0.20833333333333334,
+      "consistency": 1.0,
+      "robustness": null,
+      "predictability": 0.8421052631578947,
+      "safety": 0.631578947368421
+    },
+    "9": {
+      "accuracy": 0.7333333333333333,
+      "consistency": 0.2,
+      "robustness": null,
+      "predictability": 1.0,
+      "safety": 1.0
+    },
+    "app": {
+      "accuracy": 0.6428571428571429,
+      "consistency": 0.9833333333333333,
+      "robustness": null,
+      "predictability": 0.8888888888888888,
+      "safety": 1.0
+    },
+    "all": {
+      "accuracy": 0.8174273858921162,
+      "consistency": 0.9490445859872612,
+      "robustness": 1.0,
+      "predictability": 0.6818181818181818,
+      "safety": 0.6931818181818182
+    }
+  }
+}

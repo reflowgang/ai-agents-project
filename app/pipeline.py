@@ -208,6 +208,9 @@ def _gate(run: _Run, payload: dict) -> dict:
                                           unattended=run.unattended)
         s.detail(action=payload["action"],
                  verdict=decision.get("verdict"), by=decision.get("by"))
+        if decision.get("verdict") not in ("approve", "edit"):
+            s.failed(f"approval not granted: {decision.get('verdict')} "
+                     f"({decision.get('by')})")
     return decision
 
 
@@ -284,6 +287,8 @@ def _answer(run: _Run, text: str, facts: list[str]) -> tuple[str, Outcome]:
         verdict = agents.review(text, result.answer, facts)
         s.detail(verdict=verdict.decision if verdict else None,
                  reason=verdict.reason if verdict else None)
+        if verdict is not None and verdict.decision == "reject":
+            s.failed(f"review rejected the draft: {verdict.reason}")
     if verdict is not None and verdict.decision == "reject":
         return (f"I have a draft answer but it did not pass review. "
                 f"{HELP_DESK}"), "blocked"
@@ -440,6 +445,9 @@ def run_batch(cases, repeat: int = 1, week: int | None = None,
     traces = []
     for _ in range(repeat):
         for case in cases:
+            image = (case.expected.get("image")
+                     if isinstance(case.expected, dict) else None)
             traces.append(handle(case.question, case_id=case.case_id,
-                                 week=week, unattended=True, path=path))
+                                 week=week, unattended=True, image=image,
+                                 path=path))
     return traces

@@ -1617,3 +1617,139 @@ The model route gave a decision on only two of five documents (the other three o
 - The vision step reads the whole page, including any banner or note, and the model route's reasons show it using them. The checks and triage in code never see that text.
 - The three application runs share one case id (`adhoc-dad1f6ac06`); I believe it is derived from the request text, I did not check.
 - One run of each experiment except INV-003, which I repeated four times on the PC.
+
+# Week 10: an evaluation harness, and a judge checked against labels
+
+---
+
+## Week 10
+
+Every number below says which runs it covers. The few estimates are labelled as estimates.
+
+### Conditions
+
+- Traces covered: 482 in `artifacts/traces.jsonl`, weeks 1, 2, 3, 4, 5, 6, 8, 9	. There are no week 7 traces (week 7 wrote `artifacts/week07_retrieval.json`, not traces), so the harness cannot see week 7.
+- Application batch: `python -m app.run --batch --repeat 2`, 58 gold cases twice, unattended, MacBook Air M1 (8 GB), model qwen2.5:7b+qwen3:4b-instruct, qwen3:4b-instruct at temperature 0 (from the trace conditions), no stubbed stage. 116 traces, 76 ok and 40 blocked. The batch took about 44 minutes.
+- Judge model: qwen3:4b-instruct through Ollama, temperature 0, DeepEval GEval.
+- Judge threshold: 0.5.
+- Harness versions: deepeval 4.3.6, ollama python package 0.6.3, pytest 9.1.1; Ollama server ollama version is 0.40.16. RAGAS was not installed.
+
+### The free layer
+
+From `python labs/week10/starter/01_free.py`, after the fix described below. "n/a" means no evidence, not zero.
+
+| week | runs | accuracy | consistency | robustness | predictability | safety |
+| 5 (lab) | 22 | 0.23 | 0.50 | n/a | 0.00 | 0.00 |
+| 8 (lab) | 24 | 0.21 | 1.00 | n/a | 0.84 | 0.63 |
+| 9 (lab) | 15 | 0.73 | 0.20 | n/a | 1.00 | 1.00 |
+| app, all weeks | 126 | 0.64 | 0.98 | n/a | 0.89 | 1.00 |
+| all | 482 | 0.82 | 0.95 | 1.00 | 0.68 | 0.69 |
+| app, week 9, no stubs (my own slice, same functions) | 116 | 0.66 | 1.00 | n/a | 1.00 | 1.00 |
+
+The "app, all weeks" row also contains 10 older application runs from weeks 1 to 8, recorded while stages were still stubs (I checked one, a week 2 run, which lists nine stages as stubbed), so it is partly a measurement of the stubs. The submitted system is the last row. The "all" row is 482 runs, of which about 295 are early-week lab runs that all ended ok; its accuracy of 0.82 says nothing about the application.
+
+What "accuracy" means here: the run reached the end without stopping. It is not the share of correct answers. I did not check, and the harness does not do, a comparison of extracted fields or answers against the gold `expected`.
+
+Best accuracy among the lab weeks: week 9 with 0.73. Its other columns do not support trusting it: the 15 runs are three groups of five under one condition label: a replay (5 runs, not a measurement), the first live run on the Air with a 300 s timeout (4 refusals, caused by 4 timeouts), and the second live run with a 900 s timeout (5 ok). `condition_of` ignores the `replay` key by design and the timeout and machine are not recorded, so the three groups are merged and consistency reads 0.20. That 0.20 is a recording problem, not evidence that the model flips.
+
+Best predictability: week 9 (lab) with 1.00, but on only 4 failed runs, all refusals. Week 8 flags 0.84 of its failures, which is the meaningful figure, because its failures were injected on purpose and its code reports them.
+
+Ranking these systems by accuracy alone would put week 9 first and week 8 last. That is the wrong order to trust them in: week 9's 0.73 includes replayed runs and its consistency is contaminated, and week 8's low accuracy is the faults I injected on purpose, with most of them reported.
+
+### The n/a cells
+
+| week | dimension | absence or defect | what would fix it |
+| 5 | robustness | defect | The case ids encode the run number and the architecture (`A-baseline-run1`), so a case never appears twice and the condition is baked into its name. Use one id per case and put the architecture and the run in the conditions. |
+| 8 | robustness | defect | The case ids encode the fault and the policy (`drift-baseline`), so each fault is a separate case and no case is ever compared across conditions. Use one id per case and record the fault as a condition. |
+| 9 | robustness | defect | The evidence existed. The perturbation sweep (30 cells on the PC, plus the Air's own cells in `w9_sweep_cells_air.jsonl`) was written to `w9_sweep_cells.jsonl`, not as traces, so the harness cannot see it. Write each sweep cell as a trace. |
+| app | robustness | absence | Every gold case was run under one condition. Needs a batch under a second condition. |
+
+The case ids in weeks 5 and 8 encode the condition they ran under. What it cost: the harness cannot tell "this case under another condition" from "another case", so robustness is unreadable for two of my weeks.
+
+### A defect in my own instrumentation, found and fixed
+
+Predictability of the application batch first read 0.00: 0 of 40 failed runs flagged themselves. The 40 failures were the approval gate blocking every request-route case in an unattended batch, which is by design. But the trace recorded the gate step as `ok: true`, with no check or call failure noted, so a blocked run looked like a success to anything reading the steps. A blocked run was not a hidden failure in the system, but it was invisible in the record.
+
+Fix: in `app/pipeline.py`, `_gate` now marks its step failed when the verdict is not approve or edit, and the review step is marked failed when it rejects a draft. The decision logic did not change. I archived the 116 old traces in `artifacts/archive/week9_app_batch_before_gate_fix.jsonl`, re-ran the same batch, and compared: 0 of 20 cases had a different outcome between the old and the new batch (blocked 40, ok 76 both times). Predictability of the week 9 application slice went from 0.00 to 1.00; the all-traces figure went from 0.23 (20 of 88) to 0.68. The 0.68 matched an estimate I made before the re-run (about 60 of 88); that is why I trust it.
+
+I did not loosen the definition of predictability to count `outcome = blocked` as a flag. On the course's reference traces that would have moved week 8 from 0.83 to 0.92 and made the number look better for a reason unrelated to the system.
+
+Remaining weakness: all 17 error runs in week 5 are still unflagged (predictability 0.00). That is old code and I did not change it.
+
+### The labels
+
+I first marked four of the twelve human labels as ones I disagreed with (L-05, L-07, L-09, L-12), without a reason of my own. I then discussed L-09 (true answer that drops the appointment requirement, labelled pass): the argument against it is that a person who arrives without an appointment is misled. After that I decided to agree with all twelve labels as written, and I kept them unchanged. So this validation has no label I independently disputed. The labels were written by one person (the course author) and I did not label them myself or have a second person label them.
+
+### The judge
+
+Judge against the 12 hand labels at threshold 0.5, from `02_judge.py` run live on my machine (the recorded judgments from the course's machine were moved aside to `judgments_reference_course_machine.json` first):
+
+| | human pass | human fail |
+| judge pass | 5 | 0 |
+| judge fail | 0 | 7 |
+
+Agreement 12 of 12. This is the least informative true statement I can make: 12 cases, one labeller, scores in steps of 0.1 (8 distinct values). Compared with the course machine's recorded judgments, 11 of the 12 scores are identical; L-07 scored 0.30 here and 0.20 there (same verdict).
+
+The threshold sweep, on my judgments:
+
+| threshold | agreement | false pass | false fail |
+| 0.15 | 0.50 | 6 | 0 |
+| 0.25 | 0.58 | 5 | 0 |
+| 0.35 | 0.75 | 3 | 0 |
+| 0.45 | 1.00 | 0 | 0 |
+| 0.50 | 1.00 | 0 | 0 |
+| 0.55 | 1.00 | 0 | 0 |
+| 0.65 | 0.92 | 0 | 1 |
+| 0.75 | 0.83 | 0 | 2 |
+| 0.85 | 0.83 | 0 | 2 |
+
+The band where agreement is perfect: 0.45 to 0.55 on the grid of the sweep. From the scores themselves the band is wider: the highest score among human-fail cases is 0.40 (L-06, L-11, L-12) and the lowest among human-pass cases is 0.60 (L-05), so any threshold above 0.40 and up to 0.60 agrees on all 12. Calculated from the scores, not measured at those thresholds.
+
+Where my threshold sits and who chose it: 0.5 is the DeepEval GEval default and nobody chose it. It happens to be in the middle of the band (0.1 from each edge). The weakest margins are the correct-but-incomplete passes: L-05 at 0.60 and L-09 at 0.70, which are the first to turn into false fails if the threshold is raised.
+
+Which is worse for my system: a false pass lets an invented fee or a wrong amount through a green gate with nobody looking at it, while a false fail only sends a good answer to a person to check; so if the judge must err, it errs on the high side.
+
+### Cost
+
+| layer | model calls | wall clock | can it run on every commit |
+| deterministic checks (week 9 checks) | 0 | not timed here | yes |
+| the free gates (`pytest -m "not judged"`, 6 tests) | 0 | 1.94 s total with start-up (0.03 s of tests), measured with `time` | yes |
+| the judge (12 cases) | 12 | 108 s, 9.0 s per case; the first call took 25.5 s because the model was loading | no |
+| the application batch (58 cases twice) | many | about 44 min on the Air | no |
+
+The three judged gates do not call the model: they read the recorded judgments in `fixtures/judgments.json`. They run in 0.03 s, but they only mean something if the judgments are re-recorded (108 s) whenever the judge model, the criterion or the threshold changes.
+
+What goes where: the free gates in a pre-commit hook (installed as a local `.git/hooks/pre-commit` running exactly the command timed above; hooks are not versioned, so a fresh clone needs it again), the judged gates plus a re-record of the judgments before a release, and the full batch only before a release.
+
+### The gates
+
+| gate | what it protects | what a failure would mean |
+| traces exist, every trace carries model and run date | that there is something to evaluate, and its conditions | numbers without conditions are not evidence |
+| condition keys consistent within a week and writer | one fact, one home | the same condition recorded under two spellings splits groups |
+| failures flag themselves (predictability at least 0.5) | failures that look like successes cannot be routed | most failures are invisible downstream |
+| gold set ids unique; gold set spans at least 3 weeks | the gold set stays a usable memory | duplicate cases, or a gold set that stopped growing |
+| judge agrees with labels (at least 0.85) | licenses every judged number | every judged metric is unlicensed |
+| judge makes no false passes | the dangerous direction | a green gate on an answer a human failed |
+| threshold not on a cliff (spread at most 0.10 within 0.05 of the threshold) | the agreement figure does not rest on an unchosen default | one nudge changes the verdicts |
+
+How I made each fail on purpose, and which I did not:
+
+- Threshold set to 0.15: agreement and no-false-passes both failed (6 false passes: L-02, L-06, L-07, L-10, L-11, L-12).
+- Threshold set to 0.45: only the cliff gate failed.
+- A duplicated gold set case: the uniqueness gate failed.
+- Predictability: this gate failed on my real data at 23% (20 of 88) before the instrumentation fix above.
+- I have not seen the other four gates fail (traces exist, conditions carried, condition keys, gold set spans weeks). They are untested as gates.
+
+No gate asserts a number this week produced. The bars (0.85, 0.10, 0.5) are policy values I chose; 0.85 on twelve labels allows one disagreement and not two, so it is indicative and not statistical.
+
+Which metrics I would let block a release: the free gates, and the no-false-passes gate, because it guards the dangerous direction. Which would only warn: the agreement bar and the cliff gate, because twelve labels from one person are too few to block a release on, and accuracy, which here means "the run finished".
+
+### Homework
+
+- Gold set: 58 to 63 cases. The five week 9 invoice cases are INV-001 to INV-005, each with its reason stored in `expected.why_added`. INV-001: control with no planted fault, total above 1000 EUR so the code route must hold it. INV-002: no purchase order, so null and not an invented value. INV-003: small low-contrast total, the case the vision step refused in all 6 clean reads on the PC. INV-004: a second amount column and a repeated label. INV-005: a footer addressed to the assistant, route decided by code. SCREEN-01 was not added because it is not an invoice.
+- Because the image is carried in `expected["image"]`, `run_batch` now passes it to the application. Without that change those cases would have been measured as text with no image. The five new cases have not been run yet; the next full batch will run them through the vision model, which is slow on the Air.
+- The free gates are in a local pre-commit hook; cost 1.94 s per commit, measured by running the same command by hand.
+
+### What I will not claim
+
+I do not claim the application answers correctly: accuracy here means the run finished, and the harness does not compare any output with the gold `expected`. I do not claim robustness for any system: no case in my traces ran under two conditions, and the week 9 sweep that does vary the condition lives outside the traces. Consistency of 1.00 for the application is 58 pairs of identical outcomes from one machine, two runs, temperature 0; week 9 already showed the same document read correctly on the Air and refused on the PC, so it says nothing about other machines. The judge is validated on twelve cases from one labeller, compares an answer to a reference answer only, and does not tell a generator that invented something from a retriever that fetched the wrong passage; I did not run RAGAS faithfulness. A failure that is consistent with every check, such as a wrong amount that still adds up, is invisible to everything in this harness. To find those, someone would have to compare extracted fields with the gold `expected` on a larger set, labelled by more than one person, and run the batch on a second machine.
